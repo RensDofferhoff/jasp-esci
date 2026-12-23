@@ -1,0 +1,33 @@
+{
+  "manifest_version": 1,
+  "name": "jaspEsciNeo",
+  "title": "ESCI (NEO)",
+  "version": "0.1.0",
+  "runtime": "python",
+  "package": "jasp_esci",
+  "protocol_version": 1,
+  "ui_api": 1,
+  "author": "JASP Team",
+  "maintainer": "JASP Team <info@jasp-stats.org>",
+  "website": "jasp-stats.org",
+  "license": "GPL (>= 2)",
+  "description": "Estimation Statistics (ESCI) — means, medians, correlations, proportions, and meta-analysis powered by NEO Python SDK and jasp-graphs.",
+  "analyses": [
+    "jasp_describe",
+    "jasp_estimate_mdiff_one",
+    "jasp_estimate_mdiff_two",
+    "jasp_estimate_mdiff_paired",
+    "jasp_estimate_mdiff_ind_contrast",
+    "jasp_estimate_mdiff_2x2",
+    "jasp_estimate_r",
+    "jasp_estimate_rdiff_two",
+    "jasp_estimate_pdiff_one",
+    "jasp_estimate_pdiff_two",
+    "jasp_estimate_pdiff_paired",
+    "jasp_meta_mean",
+    "jasp_meta_mdiff_two",
+    "jasp_meta_r",
+    "jasp_meta_proportion",
+    "jasp_meta_pdiff_two"
+  ]
+}

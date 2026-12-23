@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jasp-esci"
+version = "0.1.0"
+description = "Estimation Statistics (ESCI) — means, medians, correlations, proportions, and meta-analysis powered by NEO Python SDK, jasp-graphs, NumPy, SciPy, and Polars."
+requires-python = ">=3.12"
+dependencies = [
+    "altair>=5.4",
+    "jasp-graphs",
+    "jasp-sdk",
+    "numpy>=2.0",
+    "polars>=1.15",
+    "pydantic>=2.0",
+    "scipy>=1.14",
+]
+
+[project.entry-points."jasp.modules"]
+jasp_esci = "jasp_esci:MODULE"
+
+[project.urls]
+Repository = "https://github.com/RensDofferhoff/jasp-esci"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jasp_esci"]
