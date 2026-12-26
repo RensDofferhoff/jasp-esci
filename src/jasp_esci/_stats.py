@@ -308,6 +308,28 @@ def smd_one_group(
     }
 
 
+def _safe_exp(x: float) -> float:
+    """Overflow/underflow-safe scalar exponential matching IEEE / R `exp()` semantics."""
+    if math.isnan(x):
+        return float("nan")
+    if x > 709.782712893384:
+        return float("inf")
+    if x < -745.1332191019412:
+        return 0.0
+    return math.exp(x)
+
+
+def _welch_df_scaled(se_terms: np.ndarray, dfs: np.ndarray) -> float:
+    """Scale-invariant Welch-Satterthwaite df from per-group SEs (`|c_j| * s_j / sqrt(n_j)`)."""
+    s_abs = np.abs(np.asarray(se_terms, dtype=np.float64))
+    m = float(np.max(s_abs)) if s_abs.size > 0 else 0.0
+    if m <= 0.0 or not math.isfinite(m):
+        return float("nan")
+    r2 = (s_abs / m) ** 2
+    denom = float(np.sum((r2**2) / np.maximum(dfs, 1.0)))
+    return float((float(np.sum(r2)) ** 2) / denom) if denom > 0.0 else float("nan")
+
+
 def contrast_means(
     means: Sequence[float],
     sds: Sequence[float],
@@ -327,8 +349,11 @@ def contrast_means(
 
     if assume_equal_variance:
         df = float(np.sum(n - 1.0))
-        sp2 = float(np.sum((n - 1.0) * (s**2)) / df) if df > 0 else float("nan")
-        sp = math.sqrt(sp2) if sp2 >= 0 else float("nan")
+        if df > 0:
+            s_max = float(np.max(np.abs(s))) if s.size > 0 else 0.0
+            sp = s_max * math.sqrt(float(np.sum((n - 1.0) * ((s / s_max) ** 2)) / df)) if s_max > 0.0 else 0.0
+        else:
+            sp = float("nan")
         n_comp = math.sqrt(float(np.sum((c**2) / n)))
         se = sp * n_comp
         t_mult = float(stats.t.ppf(1.0 - 0.5 * alpha, df)) if df > 0 else float("nan")
@@ -346,12 +371,11 @@ def contrast_means(
             "s_pooled": sp,
         }
 
-    # Welch-Satterthwaite unequal variances
-    vj = (c**2) * (s**2) / n
-    var_sum = float(np.sum(vj))
-    se = math.sqrt(var_sum) if var_sum >= 0 else float("nan")
-    denom = float(np.sum((vj**2) / np.maximum(n - 1.0, 1.0)))
-    df = (var_sum**2) / denom if denom > 0 else float("nan")
+    # Welch-Satterthwaite unequal variances (scale-invariant against overflow/underflow)
+    sj = np.abs(c) * np.abs(s) / np.sqrt(n)
+    s_max = float(np.max(sj)) if sj.size > 0 else 0.0
+    se = s_max * math.sqrt(float(np.sum((sj / s_max) ** 2))) if s_max > 0.0 else 0.0
+    df = _welch_df_scaled(sj, n - 1.0)
     t_mult = float(stats.t.ppf(1.0 - 0.5 * alpha, df)) if (math.isfinite(df) and df > 0) else float("nan")
     moe = t_mult * se
     return {
@@ -389,7 +413,11 @@ def smd_independent_contrast(
 
     if assume_equal_variance:
         df = float(np.sum(n - 1.0))
-        sp = math.sqrt(float(np.sum((n - 1.0) * (s**2)) / df)) if df > 0 else float("nan")
+        if df > 0:
+            s_max = float(np.max(np.abs(s))) if s.size > 0 else 0.0
+            sp = s_max * math.sqrt(float(np.sum((n - 1.0) * ((s / s_max) ** 2)) / df)) if s_max > 0.0 else 0.0
+        else:
+            sp = float("nan")
         se_scale = math.sqrt(float(np.sum((c**2) / n)))
         if not (math.isfinite(sp) and sp > 0.0 and df > 0):
             return {
@@ -434,7 +462,8 @@ def smd_independent_contrast(
     s_act = s[active] if np.any(active) else s
     n_act = n[active] if np.any(active) else n
     k_act = int(s_act.size)
-    s_avg = math.sqrt(float(np.mean(s_act**2)))
+    s_act_max = float(np.max(np.abs(s_act))) if s_act.size > 0 else 0.0
+    s_avg = s_act_max * math.sqrt(float(np.mean((s_act / s_act_max) ** 2))) if s_act_max > 0.0 else 0.0
     if not (math.isfinite(s_avg) and s_avg > 0.0):
         return {
             "outcome_variable_name": outcome_name,
@@ -451,17 +480,19 @@ def smd_independent_contrast(
             "effect_size_name": "d_avg",
         }
     d_biased = num / s_avg
-    # Welch df for the unstandardized contrast
-    vj = (c**2) * (s**2) / n
-    var_sum = float(np.sum(vj))
-    denom_df = float(np.sum((vj**2) / np.maximum(n - 1.0, 1.0)))
-    df_w = (var_sum**2) / denom_df if denom_df > 0 else float(np.sum(n_act - 1.0))
-    # Bonett (2008) exact bias correction & variance for d_avg
-    df_den = float(np.sum(n_act - 1.0))
+    # Welch df for the unstandardized contrast (scale-invariant)
+    sj = np.abs(c) * np.abs(s) / np.sqrt(n)
+    df_w = _welch_df_scaled(sj, n - 1.0)
+    if not math.isfinite(df_w):
+        df_w = float(np.sum(n_act - 1.0))
+    # Bonett (2008) exact bias correction & variance for d_avg (scale-invariant)
     j_val = hedges_j(df_w) if df_w > 1.0 else 1.0
     d_unbiased = d_biased * j_val
-    v_den = float(np.sum((s_act**4) / np.maximum(n_act - 1.0, 1.0))) / (2.0 * (k_act**2) * (s_avg**4))
-    se = math.sqrt(max(0.0, (d_biased**2) * v_den + var_sum / (s_avg**2)))
+    s_act_rel = s_act / s_avg
+    s_rel = s / s_avg
+    v_den = float(np.sum((s_act_rel**4) / np.maximum(n_act - 1.0, 1.0))) / (2.0 * (k_act**2))
+    var_sum_rel = float(np.sum((c**2) * (s_rel**2) / n))
+    se = math.sqrt(max(0.0, (d_biased**2) * v_den + var_sum_rel))
     ll = d_unbiased - z * se
     ul = d_unbiased + z * se
     return {
@@ -494,8 +525,8 @@ def smd_paired(
     """Paired-samples Cohen's d_avg with Bonett (2008) / `statpsych::ci.stdmean.ps` CI."""
     df = int(n) - 1
     num = float(m_comp - m_ref)
-    s_avg = math.sqrt(0.5 * (sd_ref**2 + sd_comp**2))
-    if s_avg <= 0.0 or df < 2:
+    s_avg = math.hypot(sd_ref, sd_comp) / math.sqrt(2.0)
+    if s_avg <= 0.0 or not math.isfinite(s_avg) or df < 2:
         return {
             "effect": effect_label,
             "numerator": num,
@@ -512,14 +543,16 @@ def smd_paired(
     d_raw = num / s_avg
     adj = math.sqrt((n - 2.0) / (n - 1.0))
     d_unbiased = d_raw * adj
-    v1 = sd_ref**2
-    v2 = sd_comp**2
-    vd = max(0.0, v1 + v2 - 2.0 * r * sd_ref * sd_comp)
+    a = sd_ref / s_avg
+    b = sd_comp / s_avg
+    a2 = a * a
+    b2 = b * b
+    vd_rel = max(0.0, a2 + b2 - 2.0 * r * a * b)
     se = math.sqrt(
         max(
             0.0,
-            (d_raw**2) * (v1**2 + v2**2 + 2.0 * (r**2) * v1 * v2) / (8.0 * df * (s_avg**4))
-            + vd / (df * (s_avg**2)),
+            (d_raw**2) * (a2**2 + b2**2 + 2.0 * (r**2) * a2 * b2) / (8.0 * df)
+            + vd_rel / df,
         )
     )
     z = float(stats.norm.ppf(1.0 - 0.5 * (1.0 - conf_level)))
@@ -628,19 +661,20 @@ def ratio_means_independent(
             "UL": float("nan"),
         }
     ratio = m_comp / m_ref
-    v1 = (sd_comp**2) / (n_comp * (m_comp**2))
-    v2 = (sd_ref**2) / (n_ref * (m_ref**2))
-    se_log = math.sqrt(v1 + v2)
-    denom = (v1**2) / (n_comp - 1) + (v2**2) / (n_ref - 1)
-    df = ((v1 + v2) ** 2) / denom if denom > 0 else float(n_comp + n_ref - 2)
+    s1_rel = (sd_comp / m_comp) / math.sqrt(n_comp)
+    s2_rel = (sd_ref / m_ref) / math.sqrt(n_ref)
+    se_log = math.hypot(s1_rel, s2_rel)
+    df = _welch_df_scaled(np.array([s1_rel, s2_rel]), np.array([n_comp - 1.0, n_ref - 1.0]))
+    if not math.isfinite(df):
+        df = float(n_comp + n_ref - 2)
     t_mult = float(stats.t.ppf(1.0 - 0.5 * (1.0 - conf_level), df))
     log_r = math.log(ratio)
     return {
         "comparison_mean": float(m_comp),
         "reference_mean": float(m_ref),
         "effect_size": ratio,
-        "LL": math.exp(log_r - t_mult * se_log),
-        "UL": math.exp(log_r + t_mult * se_log),
+        "LL": _safe_exp(log_r - t_mult * se_log),
+        "UL": _safe_exp(log_r + t_mult * se_log),
     }
 
 
@@ -676,10 +710,12 @@ def ratio_means_paired(
         }
     s1 = float(np.std(a, ddof=1))
     s2 = float(np.std(b, ddof=1))
-    cov12 = float(np.cov(a, b, ddof=1)[0, 1])
-    v1 = (s1**2) / (n * m1**2)
-    v2 = (s2**2) / (n * m2**2)
-    v12 = cov12 / (n * m1 * m2)
+    a_rel = (a - m1) / m1
+    b_rel = (b - m2) / m2
+    cov_rel = float(np.sum(a_rel * b_rel) / (n - 1))
+    v1 = (s1 / m1) ** 2 / n
+    v2 = (s2 / m2) ** 2 / n
+    v12 = cov_rel / n
     se_log = math.sqrt(max(0.0, v1 + v2 - 2.0 * v12))
     t_mult = float(stats.t.ppf(1.0 - 0.5 * (1.0 - conf_level), n - 1))
     ratio = m1 / m2
@@ -688,8 +724,8 @@ def ratio_means_paired(
         "comparison_mean": m1,
         "reference_mean": m2,
         "effect_size": ratio,
-        "LL": math.exp(log_r - t_mult * se_log),
-        "UL": math.exp(log_r + t_mult * se_log),
+        "LL": _safe_exp(log_r - t_mult * se_log),
+        "UL": _safe_exp(log_r + t_mult * se_log),
     }
 
 
@@ -720,8 +756,8 @@ def ratio_medians_independent(
         "comparison_median": m1,
         "reference_median": m2,
         "effect_size": ratio,
-        "LL": math.exp(log_r - z * se_log),
-        "UL": math.exp(log_r + z * se_log),
+        "LL": _safe_exp(log_r - z * se_log),
+        "UL": _safe_exp(log_r + z * se_log),
     }
 
 
@@ -758,8 +794,8 @@ def ratio_medians_paired(
         "comparison_median": m1,
         "reference_median": m2,
         "effect_size": ratio,
-        "LL": math.exp(log_r - z * se_log),
-        "UL": math.exp(log_r + z * se_log),
+        "LL": _safe_exp(log_r - z * se_log),
+        "UL": _safe_exp(log_r + z * se_log),
     }
 
 
@@ -1040,8 +1076,8 @@ def ci_odds_ratio(
     log_or = math.log(or_val)
     return {
         "effect_size": or_val,
-        "LL": math.exp(log_or - z * se_log),
-        "UL": math.exp(log_or + z * se_log),
+        "LL": _safe_exp(log_or - z * se_log),
+        "UL": _safe_exp(log_or + z * se_log),
     }
 
 
